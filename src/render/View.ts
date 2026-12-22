@@ -214,7 +214,7 @@ fn under_level(xz: vec2f, water: vec2f) -> f32 {
       scene: this.opaque.texture, sceneDepth: this.opaque.depthTexture!, linear: surface,
       oceanMove: wrapTexture(world.waves.displacement, { wrap: 'repeat' }), oceanSlope: wrapTexture(world.waves.slope, { wrap: 'repeat', anisotropy: 16 }),
     };
-    this.surfaces = new Surfaces(this.frame, this.patches, textures, world.waves.wgsl, world.scene);
+    this.surfaces = new Surfaces(this.frame, this.patches, textures, world.waves.wgsl, world.scene, device.limits.maxSampledTexturesPerShaderStage);
     this.scene.add(this.surfaces.sand(land.geometry), this.surfaces.sky(), this.solids.group);
     this.sea.add(this.surfaces.water(water.geometry));
     this.post = new Post(device, format);

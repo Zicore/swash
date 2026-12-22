@@ -1,6 +1,6 @@
 /** Materials of the scene: thin three.js shells around the WGSL shading. */
 import { BufferAttribute, BufferGeometry, DoubleSide, Mesh, NodeMaterial, type Texture } from 'three/webgpu';
-import { attribute, cameraProjectionMatrix, cameraViewMatrix, faceDirection, outputStruct, sampler, texture, varying, vec4 } from 'three/tsl';
+import { attribute, bool, cameraProjectionMatrix, cameraViewMatrix, faceDirection, float, outputStruct, sampler, texture, varying, vec4 } from 'three/tsl';
 import { WORLD_WGSL } from '../../app/contracts.ts';
 import { SEA_WGSL } from '../../ocean/seaSample.ts';
 import noiseCode from '../../shaders/noise.wgsl?raw';
@@ -73,7 +73,7 @@ export class Surfaces {
   private readonly smp: never;
 
   /** `scene`: the place, whose ground and shelter the materials draw beyond the simulated square. */
-  constructor(private readonly frame: Frame, private readonly patches: Patches, private readonly t: SurfaceTextures, private readonly oceanCode: string, scene: Scene) {
+  constructor(private readonly frame: Frame, private readonly patches: Patches, private readonly t: SurfaceTextures, private readonly oceanCode: string, scene: Scene, private readonly textureLimit: number) {
     this.base = [WORLD_WGSL, skyCode, commonCode, SEA_WGSL, noiseCode, scene.terrain, scene.shelter, grainCode, foamCode, Caustics.wgsl, SunShadow.wgsl, patches.wgsl, landingCode, sandSampleCode, split(sandCode, 'sand_fragment').rest];
     this.smp = sampler(this.tex(t.linear)) as never;
   }
@@ -115,9 +115,17 @@ export class Surfaces {
   return vec3f(xz.x, y, xz.y);
 }`, base)({ frame, heights, far, detail, smp, detailSmp, grid: attribute('position', 'vec3'), rect: attribute('patchRect', 'vec4') }), 'vSand') as never;
     const maps = Object.fromEntries(Object.entries(t.sandMaps).map(([name, map]) => [name, this.tex(map)])) as Record<keyof SurfaceTextures['sandMaps'], never>;
+    // Sand uses 17 fragment textures. At the WebGPU minimum take the sky occlusion at the
+    // vertices instead. The unused fragment argument shares heights, so it costs no binding.
+    const compact = this.textureLimit < 17;
+    const occlusion = this.tex(t.occlusion);
+    const sky = compact ? varying(shader(`fn sand_sky(occlusion: texture_2d<f32>, smp: sampler, p: vec3<f32>) -> f32 {
+  return sample_smooth(occlusion, smp, domain_uv(p.xz)).x;
+}`, base)({ frame, occlusion, smp, p: position }), 'vSandSky') : float(0);
     const mesh = new Mesh(geometry, material(position, shader(split(sandCode, 'sand_fragment').fn, base)({
       frame, heights, states: this.tex(t.sandState), detail, surf: this.tex(t.surface), foam: this.tex(t.foam), caustics: this.tex(t.caustics),
-      shadowMap: this.tex(t.shadow), occlusion: this.tex(t.occlusion), skyMap: this.tex(t.skyMap), landing: this.tex(t.landing), ...maps, far, smp, sandSmp: sampler(maps.grainColor), detailSmp,
+      occlusion: compact ? heights : occlusion, vertexSky: sky, useVertexSky: bool(compact),
+      shadowMap: this.tex(t.shadow), skyMap: this.tex(t.skyMap), landing: this.tex(t.landing), ...maps, far, smp, sandSmp: sampler(maps.grainColor), detailSmp,
       p: position, pixel: fragCoord,
     })));
     mesh.frustumCulled = false;
@@ -156,10 +164,24 @@ export class Surfaces {
     const maps = Object.fromEntries(Object.entries(t.foamMaps).map(([name, map]) => [name, this.tex(map)])) as Record<keyof SurfaceTextures['foamMaps'], never>;
     const foamSmp = sampler(maps.lace);
     const position = varying(shader(vert.fn, libs)({ frame, surf, slopes, heights, farMap, foamTex, drift, lace: maps.lace, oceanMove, oceanSmp: sampler(oceanMove), foamSmp, smp, grid, rect, carrier }), 'vWater') as never;
+    // Water uses 20 fragment textures. Interpolate the spray and sky, then the current,
+    // on the mesh only where the device limit calls for it. Keep the waves and foam per pixel.
+    const fields = shader(`fn water_fields(landing: texture_2d<f32>, occlusion: texture_2d<f32>, smp: sampler, w: vec2<f32>) -> vec4<f32> {
+  return vec4f(spray_landing(landing, smp, w, frame_landing().xyz).xyz, textureSampleLevel(occlusion, smp, domain_uv(w), 0.0).x);
+}`, libs)({ frame, landing: this.tex(t.landing), occlusion: this.tex(t.occlusion), smp, w: flat });
+    const flow = shader(`fn water_flow(flow: texture_2d<f32>, smp: sampler, w: vec2<f32>) -> vec4<f32> {
+  return textureSampleLevel(flow, smp, domain_uv(w), 0.0);
+}`, libs)({ frame, flow: this.tex(t.flow), smp, w: flat });
+    // At 16 the mirror keeps the baked ground and wood, without the separate crowns of
+    // individual plants. bed_solidTop takes the maximum of the ground and the canopy.
+    const farPoint = this.tex(t.farPoint);
     const m = material(position, shader(frag.fn, libs)({
       frame, surf, slopes, heights, foamTex, drift, ...maps, foamSmp, carrier,
-      scene: this.tex(t.scene), sceneDepth: this.tex(t.sceneDepth), flow: this.tex(t.flow), oceanSlope, oceanSmp: sampler(oceanSlope),
-      shadowMap: this.tex(t.shadow), occlusion: this.tex(t.occlusion), skyMap: this.tex(t.skyMap), landing: this.tex(t.landing), farPoint: this.tex(t.farPoint), canopy: this.tex(t.farCanopy), smp, p: position, flat_xz: flat, far_y: farY, pixel: fragCoord,
+      fields: this.textureLimit < 20 ? varying(fields, 'vWaterFields') : fields,
+      flow: this.textureLimit < 18 ? varying(flow, 'vWaterFlow') : flow,
+      farPoint, canopy: this.textureLimit < 17 ? farPoint : this.tex(t.farCanopy),
+      scene: this.tex(t.scene), sceneDepth: this.tex(t.sceneDepth), oceanSlope, oceanSmp: sampler(oceanSlope),
+      shadowMap: this.tex(t.shadow), skyMap: this.tex(t.skyMap), smp, p: position, flat_xz: flat, far_y: farY, pixel: fragCoord,
       // For the underside.
       caustics: this.tex(t.caustics), face: faceDirection,
     }));

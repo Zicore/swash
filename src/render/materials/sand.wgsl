@@ -307,7 +307,7 @@ fn bed_onSurface(heights: texture_2d<f32>, detail: texture_2d<f32>, smp: sampler
 fn sand_fragment(heights: texture_2d<f32>, states: texture_2d<f32>, detail: texture_2d<f32>, surf: texture_2d<f32>, foam: texture_2d<f32>,
     caustics: texture_2d<f32>, shadowMap: texture_depth_2d_array, occlusion: texture_2d<f32>, skyMap: texture_2d<f32>, landing: texture_2d<f32>,
     grainColor: texture_2d<f32>, grainShape: texture_2d<f32>, detailColor: texture_2d<f32>, detailShape: texture_2d<f32>, noiseMap: texture_2d<f32>, rippleMap: texture_2d<f32>,
-    far: texture_2d<f32>, smp: sampler, sandSmp: sampler, detailSmp: sampler, p: vec3<f32>, pixel: vec4<f32>) -> mat4x4<f32> {
+    vertexSky: f32, useVertexSky: bool, far: texture_2d<f32>, smp: sampler, sandSmp: sampler, detailSmp: sampler, p: vec3<f32>, pixel: vec4<f32>) -> mat4x4<f32> {
   let dx = dpdx(p.xz);
   let dy = dpdy(p.xz);
   // Slope of the drawn triangle.
@@ -392,7 +392,9 @@ fn sand_fragment(heights: texture_2d<f32>, states: texture_2d<f32>, detail: text
   let n = normalize(vec3f(-macroSlope.x - S.slope.x, 1.0, -macroSlope.y - S.slope.y));
 
   var vis = shadow_sun(shadowMap, frame_shadow0(), frame_shadow1(), frame_shadow().xy, q, smoothNormal, noise);
-  var open = mix(1.0, sample_smooth(occlusion, smp, domain_uv(q.xz)).x, inside);
+  var skyShare = vertexSky;
+  if (!useVertexSky) { skyShare = sample_smooth(occlusion, smp, domain_uv(q.xz)).x; }
+  var open = mix(1.0, skyShare, inside);
   var glow = 0.0;
   if (dist < 45.0 && inside > 0.0) {
     // Near the eye the sand shades itself as it is drawn, B-spline plus fine relief, which `shape` is.

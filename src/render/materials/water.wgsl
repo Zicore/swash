@@ -4,7 +4,7 @@
 struct Surface { level: f32, depth: f32, slope: vec2f, roller: f32, variance: f32, k: f32, ripple: f32 }
 
 // `ground`: the ground beyond the square at xz, bed_farAt (the vertices read it, see water_ground).
-fn surface_at(surf: texture_2d<f32>, slopes: texture_2d<f32>, flow: texture_2d<f32>, smp: sampler, xz: vec2f, footprint: f32, ground: f32) -> Surface {
+fn surface_at(surf: texture_2d<f32>, slopes: texture_2d<f32>, flow: vec4<f32>, smp: sampler, xz: vec2f, footprint: f32, ground: f32) -> Surface {
   let uv = domain_uv(xz);
   let a = sample_smooth(surf, smp, uv).xy;
   let s = sample_smooth(slopes, smp, uv);
@@ -27,7 +27,7 @@ fn surface_at(surf: texture_2d<f32>, slopes: texture_2d<f32>, flow: texture_2d<f
   // from afar. r.ripple scales the wind ripples, so without wind there is nothing to modulate.
   // Inside the square rising water marks the forward face whichever way a wave runs; outside, the
   // swell runs towards the beach. On bores the rolling foam takes over.
-  let rising = textureSampleLevel(flow, smp, uv, 0.0).w / sqrt(9.81 * max(a.y, 0.05));
+  let rising = flow.w / sqrt(9.81 * max(a.y, 0.05));
   let forward = mix(-dot(far.yz, frame_swell().zw), rising, k);
   let bore = smoothstep(0.1, 0.2, length(r.slope));
   r.ripple = 1.0 + 5.0 * clamp(forward, -0.1, 0.1) * (1.0 - bore) * smoothstep(0.35, 0.9, r.depth);
@@ -154,8 +154,8 @@ fn water_vertex(surf: texture_2d<f32>, slopes: texture_2d<f32>, heights: texture
 
 fn water_fragment(surf: texture_2d<f32>, slopes: texture_2d<f32>, heights: texture_2d<f32>, foamTex: texture_2d<f32>, drift: texture_2d<f32>,
     lace: texture_2d<f32>, raft: texture_2d<f32>, dome: texture_2d<f32>, response: texture_2d<f32>,
-    scene: texture_2d<f32>, sceneDepth: texture_depth_2d, flow: texture_2d<f32>, oceanSlope: texture_2d_array<f32>, shadowMap: texture_depth_2d_array, occlusion: texture_2d<f32>, skyMap: texture_2d<f32>,
-    caustics: texture_2d<f32>, landing: texture_2d<f32>, farPoint: texture_2d<f32>, canopy: texture_2d<f32>, oceanSmp: sampler, foamSmp: sampler, smp: sampler, p: vec3<f32>, flat_xz: vec2<f32>, far_y: f32, pixel: vec4<f32>, face: f32, carrier: vec2<f32>) -> mat4x4<f32> {
+    scene: texture_2d<f32>, sceneDepth: texture_depth_2d, flow: vec4<f32>, oceanSlope: texture_2d_array<f32>, shadowMap: texture_depth_2d_array, skyMap: texture_2d<f32>,
+    caustics: texture_2d<f32>, fields: vec4<f32>, farPoint: texture_2d<f32>, canopy: texture_2d<f32>, oceanSmp: sampler, foamSmp: sampler, smp: sampler, p: vec3<f32>, flat_xz: vec2<f32>, far_y: f32, pixel: vec4<f32>, face: f32, carrier: vec2<f32>) -> mat4x4<f32> {
   // Derivatives first, they must not depend on control flow.
   let dx = dpdx(flat_xz);
   let dy = dpdy(flat_xz);
@@ -184,7 +184,7 @@ fn water_fragment(surf: texture_2d<f32>, slopes: texture_2d<f32>, heights: textu
   let keepWaves = ocean_attenuation(s.depth, clamp(fo.density, 0.0, 1.0), 1.0) * gusts * s.ripple;
   let waves = ocean_slope(oceanSlope, oceanSmp, w, dx, dy, keepWaves, frame_tail());
   // Rings and foam where spray came down. Foam is stiff: rings hardly show in it.
-  let land = spray_landing(landing, smp, w, frame_landing().xyz);
+  let land = fields.xyz;
   let slope = s.slope + waves.slope + land.xy * (1.0 - 0.8 * clamp(fo.density, 0.0, 1.0));
   let N = normalize(vec3f(-slope.x, 1.0, -slope.y));
   // The water's own shadow takes the sun away, the ground below keeps the light of the sky.
@@ -208,7 +208,7 @@ fn water_fragment(surf: texture_2d<f32>, slopes: texture_2d<f32>, heights: textu
   fo.view = V;
   let froth = foam_surface(lace, raft, dome, response, foamSmp, fo);
   // The map knows only the ground, which is dark beneath a stone. Foam at its edge still sees half the sky.
-  let openSky = mix(1.0, max(textureSampleLevel(occlusion, smp, domain_uv(w), 0.0).x, 0.5), s.k);
+  let openSky = mix(1.0, max(fields.w, 0.5), s.k);
   let light = FoamLight(sun, E * vis, sky * openSky);
   let white = foam_shade(froth, N, V, light);
 
@@ -327,7 +327,7 @@ fn water_fragment(surf: texture_2d<f32>, slopes: texture_2d<f32>, heights: textu
   // everything else seen here is the resting ground or the sky. Thin lace counts too: its threads
   // and bubbles are what the filter must keep in place. The foam also rides up and down with the
   // surface: rise is the change of the level at a fixed place, the slope adds the climb on the way.
-  let v = textureSampleLevel(flow, smp, domain_uv(w), 0.0) * s.k;
+  let v = flow * s.k;
   let climb = clamp(v.w + dot(v.xy, s.slope), -0.6, 0.6);
   // On the moving face the crest carries the pattern, even where the current is
   // still seaward. Only the motion relative to the crest climbs its slope.
